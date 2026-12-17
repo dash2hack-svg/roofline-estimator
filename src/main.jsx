@@ -1,9 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Geolocation } from '@capacitor/geolocation';
-import { Camera as NativeCamera, CameraResultType, CameraSource } from '@capacitor/camera';
-import { Network } from '@capacitor/network';
-import { Share } from '@capacitor/share';
 import {
   ArrowRight, BadgeDollarSign, Building2, Camera, Check, ChevronDown, CircleHelp, Compass,
   Crosshair, FileText, Hammer, MapPin, Menu, Plus, Ruler, Save, ScanLine, Search,
@@ -142,7 +138,6 @@ function App() {
   const [sensorPitch, setSensorPitch] = useState(null);
   const [pitchListening, setPitchListening] = useState(false);
   const [selectedPlaneId, setSelectedPlaneId] = useState(null);
-  const [jobsSearch, setJobsSearch] = useState('');
   const [catalogForm, setCatalogForm] = useState({ name: '', brand: '', price: '', coverage: '1', unit: 'bundle' });
 
   useEffect(() => localStorage.setItem('roofline-catalog', JSON.stringify(catalog)), [catalog]);
@@ -151,30 +146,48 @@ function App() {
     const draft = readStorage('roofline-current-draft', null);
     if (draft) setJob((current) => ({ ...current, ...draft }));
   }, []);
-  useEffect(() => { localStorage.setItem('roofline-current-draft', JSON.stringify(job)); }, [job]);
+  useEffect(() => {
+    const timeout = setTimeout(() => {
+      localStorage.setItem('roofline-current-draft', JSON.stringify(job));
+    }, 250);
+    return () => clearTimeout(timeout);
+  }, [job]);
   useEffect(() => { if (!toast) return undefined; const timer = setTimeout(() => setToast(''), 2800); return () => clearTimeout(timer); }, [toast]);
   useEffect(() => {
     let removeListener;
-    Network.getStatus().then(({ connected }) => setIsOnline(connected)).catch(() => setIsOnline(navigator.onLine));
-    Network.addListener('networkStatusChange', ({ connected }) => setIsOnline(connected)).then((listener) => { removeListener = listener.remove; }).catch(() => {});
-    return () => { if (removeListener) removeListener(); };
+    let cancelled = false;
+    import('@capacitor/network').then(({ Network }) => {
+      if (cancelled) return;
+      Network.getStatus().then(({ connected }) => setIsOnline(connected)).catch(() => setIsOnline(navigator.onLine));
+      Network.addListener('networkStatusChange', ({ connected }) => setIsOnline(connected)).then((listener) => {
+        if (cancelled) listener.remove();
+        else removeListener = listener.remove;
+      }).catch(() => {});
+    }).catch(() => setIsOnline(navigator.onLine));
+    return () => { cancelled = true; if (removeListener) removeListener(); };
   }, []);
   useEffect(() => {
     const query = job.address.trim();
     if (query.length < 5 || job.propertyLoaded) {
       setAddressSuggestions([]);
+      setAddressLookupError('');
+      setAddressLookupLoading(false);
       return undefined;
     }
     setAddressLookupLoading(true);
     setAddressLookupError('');
+    let controller;
+    let cancelled = false;
     const timeout = setTimeout(async () => {
-      const controller = new AbortController();
+      controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 8000);
       try {
         if (!/\d/.test(query)) {
-          setAddressSuggestions([]);
-          setAddressLookupError('Enter a house or building number to search.');
-          setAddressLookupLoading(false);
+          if (!cancelled) {
+            setAddressSuggestions([]);
+            setAddressLookupError('Enter a house or building number to search.');
+            setAddressLookupLoading(false);
+          }
           clearTimeout(timeoutId);
           return;
         }
@@ -198,17 +211,25 @@ function App() {
             }).filter((item) => /^\d/.test(item.label));
           }
         }
-        setAddressSuggestions(suggestions);
-        if (!suggestions.length) setAddressLookupError('No street address found. Include the house number, street, city, state, and ZIP if known.');
+        if (!cancelled) {
+          setAddressSuggestions(suggestions);
+          if (!suggestions.length) setAddressLookupError('No street address found. Include the house number, street, city, state, and ZIP if known.');
+        }
       } catch (error) {
-        setAddressSuggestions([]);
-        setAddressLookupError(error.name === 'AbortError' ? 'Address lookup timed out.' : 'Address lookup is unavailable. You can enter the exact address manually.');
+        if (!cancelled) {
+          setAddressSuggestions([]);
+          setAddressLookupError(error.name === 'AbortError' ? 'Address lookup timed out.' : 'Address lookup is unavailable. You can enter the exact address manually.');
+        }
       } finally {
         clearTimeout(timeoutId);
-        setAddressLookupLoading(false);
+        if (!cancelled) setAddressLookupLoading(false);
       }
     }, 350);
-    return () => clearTimeout(timeout);
+    return () => {
+      cancelled = true;
+      clearTimeout(timeout);
+      controller?.abort();
+    };
   }, [job.address, job.propertyLoaded]);
 
   const updateJob = (patch) => setJob((current) => ({ ...current, ...patch, updatedAt: new Date().toISOString() }));
@@ -274,10 +295,12 @@ function App() {
       }
     };
     if (window.Capacitor?.isNativePlatform?.()) {
-      Promise.all([Geolocation.checkPermissions(), Geolocation.requestPermissions({ permissions: ['location'] })])
-        .then(() => Geolocation.getCurrentPosition({ enableHighAccuracy: true, timeout: 12000 }))
-        .then((position) => resolve({ coords: position.coords }))
-        .catch(() => setToast('Location permission was denied or unavailable.'));
+      import('@capacitor/geolocation').then(({ Geolocation }) => {
+        Promise.all([Geolocation.checkPermissions(), Geolocation.requestPermissions({ permissions: ['location'] })])
+          .then(() => Geolocation.getCurrentPosition({ enableHighAccuracy: true, timeout: 12000 }))
+          .then((position) => resolve({ coords: position.coords }))
+          .catch(() => setToast('Location permission was denied or unavailable.'));
+      }).catch(() => setToast('Location is unavailable on this device.'));
       return;
     }
     if (!navigator.geolocation) { setToast('Location is not available on this device.'); return; }
@@ -293,41 +316,52 @@ function App() {
         const permission = await DeviceOrientationEvent.requestPermission();
         if (permission !== 'granted') { setToast('Motion permission is required for pitch sensing.'); return; }
       }
-      if (!job.planes.length) addPlane();
+      if (!job.planes.length) {
+        const plane = { id: Date.now(), name: 'Roof plane 1', length: 0, width: 0, pitch: 0, area: 0, verified: false };
+        updateJob({ planes: [plane] });
+        setSelectedPlaneId(plane.id);
+      } else {
+        setSelectedPlaneId(job.planes[0].id);
+      }
       setPitchListening(true);
-      setSelectedPlaneId(job.planes[0]?.id || null);
       setToast('Hold the phone against the roof slope. The pitch is updating live.');
-      window.addEventListener('deviceorientation', readPitchAngle, { passive: true });
     } catch {
       setToast('Pitch sensing is unavailable. Enter pitch manually.');
     }
   };
-  const readPitchAngle = (event) => {
-    const beta = Number(event.beta);
-    const gamma = Number(event.gamma);
-    if (!Number.isFinite(beta) || !Number.isFinite(gamma)) return;
-    const angle = Math.min(90, Math.max(0, Math.round(Math.abs(gamma) || Math.abs(beta))));
-    const rise = Math.tan(angle * Math.PI / 180) * 12;
-    setSensorPitch({ angle, pitch: Math.round(rise * 10) / 10 });
-  };
+  useEffect(() => {
+    if (!pitchListening || activeTab !== 'estimate') return undefined;
+    const readPitchAngle = (event) => {
+      const beta = Number(event.beta);
+      const gamma = Number(event.gamma);
+      if (!Number.isFinite(beta) || !Number.isFinite(gamma)) return;
+      const angle = Math.min(90, Math.max(0, Math.round(Math.abs(gamma) || Math.abs(beta))));
+      const rise = Math.tan(angle * Math.PI / 180) * 12;
+      setSensorPitch({ angle, pitch: Math.round(rise * 10) / 10 });
+    };
+    window.addEventListener('deviceorientation', readPitchAngle, { passive: true });
+    return () => window.removeEventListener('deviceorientation', readPitchAngle);
+  }, [pitchListening, activeTab]);
   const applyPitch = () => {
     if (!sensorPitch || !selectedPlaneId) { setToast('Start pitch sensing and select a roof plane first.'); return; }
     updatePlane(selectedPlaneId, { pitch: sensorPitch.pitch });
-    window.removeEventListener('deviceorientation', readPitchAngle);
     setPitchListening(false);
     setToast(`Pitch applied: ${sensorPitch.pitch}/12.`);
   };
   const capturePhoto = async () => {
     try {
+      const { Camera: NativeCamera, CameraResultType, CameraSource } = await import('@capacitor/camera');
       const photo = await NativeCamera.getPhoto({ quality: 82, resultType: CameraResultType.DataUrl, source: CameraSource.Camera, allowEditing: false });
       setPhotos((current) => [...current, photo.dataUrl].slice(-12));
       setToast('Roof photo captured.');
     } catch (error) {
-      if (error?.message?.toLower !== 'user cancelled photos') setToast('Camera permission was denied or unavailable.');
+      const message = error?.message?.toLowerCase() || '';
+      if (!message.includes('cancel')) setToast('Camera permission was denied or unavailable.');
     }
   };
   const shareEstimate = async () => {
     try {
+      const { Share } = await import('@capacitor/share');
       await Share.share({
         title: `Roofline estimate — ${job.customer || 'New job'}`,
         text: `${job.customer || 'Customer'}\n${job.address || 'Address not entered'}\nProject total: ${money(totals.total)}\nRoof surface: ${Math.round(totals.surfaceArea)} sq ft\nOrder quantity: ${totals.adjustedSquares.toFixed(1)} squares`,
@@ -345,7 +379,16 @@ function App() {
     if (!catalogForm.name.trim() || !Number.isFinite(price) || price < 0 || !Number.isFinite(coverage) || coverage <= 0) {
       setToast('Enter a product name and valid coverage.'); return;
     }
-    const product = { id: `custom-${Date.now()}`, name: catalogForm.name.trim(), brand: catalogForm.brand.trim(), price, coverage, unit: catalogForm.unit, packSize: 3, detail: `${coverage} squares / unit` };
+    const product = {
+      id: `custom-${Date.now()}`,
+      name: catalogForm.name.trim(),
+      brand: catalogForm.brand.trim(),
+      price,
+      coverage,
+      unit: catalogForm.unit,
+      packSize: catalogType === 'shingle' ? coverage : 3,
+      detail: catalogType === 'shingle' ? `${coverage} bundles / square` : `${coverage} ${catalogType === 'fasteners' ? 'pcs' : 'squares'} / unit`,
+    };
     setCatalog((current) => ({ ...current, [catalogType]: [product, ...current[catalogType]] }));
     setCatalogForm({ name: '', brand: '', price: '', coverage: '1', unit: 'bundle' });
     setToast('Product added to your catalog.');
@@ -384,7 +427,7 @@ function App() {
               <div className="card-content">
                 <CardHeading title="Job details" description="Keep the customer and job address attached to every estimate." icon={<UserRound size={20} />} />
                 <div className="job-fields"><label>Customer name<input value={job.customer} onChange={(e) => updateJob({ customer: e.target.value })} placeholder="e.g. Alex Morgan" /></label><label>Phone <input value={job.phone} onChange={(e) => updateJob({ phone: e.target.value })} placeholder="(555) 000-0000" /></label></div>
-                <div className="address-wrap"><MapPin size={18} /><input value={job.address} onChange={(event) => { updateJob({ address: event.target.value, propertyLoaded: false, lookupResolved: false }); setAddressFocused(true); }} onFocus={() => setAddressFocused(true)} placeholder="Enter job address" />{job.address && <button className="clear-button" onClick={() => updateJob({ address: '', propertyLoaded: false, lookupResolved: false })}><X size={16} /></button>}<button className="location-button" onClick={useLocation}><Crosshair size={15} /> Use my location</button>{addressFocused && (addressLookupLoading || addressSuggestions.length > 0 || addressLookupError) && <div className="suggestions">{addressLookupLoading ? <div className="lookup-loading">Searching addresses...</div> : addressSuggestions.map((item) => <button key={`${item.lat}-${item.lon}-${item.label}`} onMouseDown={() => { chooseAddress(item); setAddressFocused(false); }}><MapPin size={15} /><span>{item.label}</span><span className="suggestion-type">Address match</span></button>)}{addressLookupError && <div className="lookup-loading error">{addressLookupError}</div>}</div>}</div>
+                <div className="address-wrap"><MapPin size={18} /><input value={job.address} onChange={(event) => { updateJob({ address: event.target.value, propertyLoaded: false, lookupResolved: false }); setAddressFocused(true); }} onFocus={() => setAddressFocused(true)} placeholder="Enter job address" />{job.address && <button className="clear-button" onClick={() => updateJob({ address: '', propertyLoaded: false, lookupResolved: false })}><X size={16} /></button>}<button className="location-button" onClick={useLocation}><Crosshair size={15} /> Use my location</button>{addressFocused && (addressLookupLoading || addressSuggestions.length > 0 || addressLookupError) && <div className="suggestions">{addressLookupLoading ? <div className="lookup-loading">Searching addresses...</div> : addressSuggestions.map((item) => <button key={`${item.lat}-${item.lon}-${item.label}`} onClick={() => { chooseAddress(item); setAddressFocused(false); }}><MapPin size={15} /><span>{item.label}</span><span className="suggestion-type">Address match</span></button>)}{addressLookupError && <div className="lookup-loading error">{addressLookupError}</div>}</div>}</div>
                 <div className="mode-toggle"><ModeButton active={job.measurementMode === 'property'} onClick={() => updateJob({ measurementMode: 'property' })} icon={<Building2 size={16} />} title="Property lookup" detail="Satellite + roof data" /><ModeButton active={job.measurementMode === 'manual'} onClick={() => updateJob({ measurementMode: 'manual' })} icon={<ScanLine size={16} />} title="Manual / AR measure" detail="New build or verify" /></div>
                 {job.measurementMode === 'manual' ? <div className="ar-callout"><div className="ar-icon"><Ruler size={21} /></div><div><b>Manual measurement workspace</b><p>Capture roof photos or trace each plane, then enter the verified area and pitch below.</p></div><button className="outline-button" onClick={capturePhoto}><Camera size={15} /> Capture photo</button></div> : <div className={job.lookupResolved ? 'lookup-success' : 'lookup-hint'}>{job.lookupResolved ? <><Check size={16} /><span><b>Address resolved</b> · Enter and verify roof planes below</span></> : <><CircleHelp size={16} /><span>Existing home? Search it. New build? Choose manual / AR measure.</span></>}</div>}
                 {photos.length > 0 && <div className="photo-strip">{photos.map((photo, index) => <img key={`${index}-${photo.slice(-20)}`} src={photo} alt={`Roof photo ${index + 1}`} />)}</div>}
