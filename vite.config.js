@@ -20,7 +20,7 @@ export default defineConfig({
         theme_color: '#0d1b2a',
         orientation: 'any',
         icons: [
-          { src: '/icon.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'any maskable' }
+          { src: './icon.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'any maskable' }
         ]
       },
       workbox: {
