@@ -5,9 +5,10 @@ import {
   Crosshair, FileText, Hammer, MapPin, Menu, Plus, Ruler, Save, ScanLine, Search,
   Settings2, ShieldCheck, Sparkles, Trash2, UserRound, X
 } from 'lucide-react';
+import { calculateEstimate, updateRoofPlane } from './estimate.js';
 import './styles.css';
 
-const APP_VERSION = '1.2.1';
+const APP_VERSION = '1.2.2';
 
 const defaultCatalog = {
   shingle: [
@@ -306,7 +307,7 @@ function App() {
     if (!navigator.geolocation) { setToast('Location is not available on this device.'); return; }
     navigator.geolocation.getCurrentPosition(resolve, () => setToast('Location permission was denied.'));
   };
-  const updatePlane = (id, patch) => updateJob({ planes: job.planes.map((plane) => plane.id === id ? { ...plane, ...patch } : plane) });
+  const updatePlane = (id, patch) => updateJob({ planes: updateRoofPlane(job.planes, id, patch) });
   const addPlane = () => updateJob({ planes: [...job.planes, { id: Date.now(), name: `Roof plane ${job.planes.length + 1}`, length: 0, width: 0, pitch: 0, area: 0, verified: false }] });
   const removePlane = (id) => updateJob({ planes: job.planes.filter((plane) => plane.id !== id) });
   const readPitch = async () => {
@@ -439,7 +440,7 @@ function App() {
               const width = Number(plane.width) || 0;
               const pitch = Number(plane.pitch) || 0;
               const area = length * width * Math.sqrt(1 + Math.pow(pitch / 12, 2));
-              return <div className="plane-row" key={plane.id}><div className="plane-index">{index + 1}</div><input className="plane-name" value={plane.name} onChange={(e) => updatePlane(plane.id, { name: e.target.value })} aria-label="Roof plane name" /><div className="mini-field"><input type="number" min="0" step="0.1" value={plane.length || ''} onChange={(e) => updatePlane(plane.id, { length: Math.max(0, Number(e.target.value) || 0) })} /><span>ft long</span></div><div className="mini-field"><input type="number" min="0" step="0.1" value={plane.width || ''} onChange={(e) => updatePlane(plane.id, { width: Math.max(0, Number(e.target.value) || 0) })} /><span>ft wide</span></div><div className="mini-field pitch-field"><input type="number" min="0" max="24" value={plane.pitch || ''} onChange={(e) => updatePlane(plane.id, { pitch: Math.min(24, Math.max(0, Number(e.target.value) || 0)) })} /><span>/ 12</span></div><button className={plane.verified ? 'verify-plane verified' : 'verify-plane'} onClick={() => updatePlane(plane.id, { verified: length > 0 && width > 0 && pitch > 0 })} type="button">{plane.verified ? <Check size={14} /> : 'Verify'}<span>{Math.round(area)} sq ft</span></button><button className="delete-plane" onClick={() => removePlane(plane.id)} aria-label={`Remove ${plane.name}`}><Trash2 size={15} /></button></div>;
+              return <div className="plane-row" key={plane.id}><div className="plane-index">{index + 1}</div><input className="plane-name" value={plane.name} onChange={(e) => updatePlane(plane.id, { name: e.target.value })} aria-label="Roof plane name" /><div className="mini-field"><input type="number" min="0" step="0.1" value={plane.length || ''} onChange={(e) => updatePlane(plane.id, { length: Math.max(0, Number(e.target.value) || 0) })} /><span>ft long</span></div><div className="mini-field"><input type="number" min="0" step="0.1" value={plane.width || ''} onChange={(e) => updatePlane(plane.id, { width: Math.max(0, Number(e.target.value) || 0) })} /><span>ft wide</span></div><div className="mini-field pitch-field"><input type="number" min="0" max="24" value={plane.pitch || ''} onChange={(e) => updatePlane(plane.id, { pitch: Math.min(24, Math.max(0, Number(e.target.value) || 0)) })} /><span>/ 12</span></div><button className={plane.verified ? 'verify-plane verified' : 'verify-plane'} onClick={() => updatePlane(plane.id, { verified: length > 0 && width > 0 && pitch >= 0 })} type="button">{plane.verified ? <Check size={14} /> : 'Verify'}<span>{Math.round(area)} sq ft</span></button><button className="delete-plane" onClick={() => removePlane(plane.id)} aria-label={`Remove ${plane.name}`}><Trash2 size={15} /></button></div>;
             })}{job.planes.length === 0 && <div className="empty-measurement"><Ruler size={20} /><div><b>No roof planes measured</b><span>Address lookup finds the property only. Measure each roof plane below.</span></div></div>}</div><button className="add-plane" onClick={addPlane}><Plus size={15} /> Add roof plane</button><div className="input-grid compact-grid"><label>Waste factor<div className="input-with-unit"><input type="number" min="0" max="40" value={job.waste} onChange={(e) => updateJob({ waste: Math.min(40, Math.max(0, Number(e.target.value) || 0)) })} /><span>%</span></div></label><div className="measurement-stat"><span>Surface area</span><b>{Math.round(totals.surfaceArea).toLocaleString()} sq ft</b></div><div className="measurement-stat"><span>Order quantity</span><b>{totals.adjustedSquares.toFixed(1)} squares</b></div></div></div></div>
 
             <div className="step-card"><StepNumber number="03" /><div className="card-content"><CardHeading title="Select products" description="Use the actual product and price you plan to install." icon={<BadgeDollarSign size={20} />} /><ProductSelect label="Roofing system" value={job.selected.shingle} options={catalog.shingle} onChange={(value) => updateJob({ selected: { ...job.selected, shingle: value } })} isShingle /><ProductSelect label="Underlayment" value={job.selected.underlayment} options={catalog.underlayment} onChange={(value) => updateJob({ selected: { ...job.selected, underlayment: value } })} /><ProductSelect label="Ice & water shield" value={job.selected.ice} options={catalog.ice} onChange={(value) => updateJob({ selected: { ...job.selected, ice: value } })} /><ProductSelect label="Hip & ridge" value={job.selected.ridge} options={catalog.ridge} onChange={(value) => updateJob({ selected: { ...job.selected, ridge: value } })} /><button className="catalog-link" onClick={() => setActiveTab('catalog')}>Manage your product catalog <ArrowRight size={15} /></button></div></div>
@@ -458,44 +459,6 @@ function App() {
       {proposalOpen && <ProposalModal job={job} totals={totals} onClose={() => setProposalOpen(false)} onSave={() => { saveDraft('proposal'); setProposalOpen(false); }} />}
     </div>
   );
-}
-
-function calculateEstimate(job, catalog) {
-  const planes = job.planes.filter((plane) => {
-    const length = Number(plane.length) || 0;
-    const width = Number(plane.width) || 0;
-    return length > 0 && width > 0;
-  }).map((plane) => {
-    const length = Number(plane.length) || 0;
-    const width = Number(plane.width) || 0;
-    const pitch = Number(plane.pitch) || 0;
-    const pitchFactor = Math.sqrt(1 + Math.pow(pitch / 12, 2));
-    const area = length * width * pitchFactor;
-    return { ...plane, area };
-  });
-  const surfaceArea = planes.reduce((total, plane) => total + plane.area, 0);
-  const squares = surfaceArea / 100;
-  const adjustedSquares = squares * (1 + job.waste / 100);
-  const selected = {
-    shingle: catalog.shingle.find((item) => item.id === job.selected.shingle) || catalog.shingle[0],
-    underlayment: catalog.underlayment.find((item) => item.id === job.selected.underlayment) || catalog.underlayment[0],
-    ice: catalog.ice.find((item) => item.id === job.selected.ice) || catalog.ice[0],
-    ridge: catalog.ridge.find((item) => item.id === job.selected.ridge) || catalog.ridge[0],
-  };
-  const quantities = {
-    shingle: quantity(adjustedSquares * (selected.shingle?.packSize || 3)),
-    underlayment: quantity(adjustedSquares / (selected.underlayment?.coverage || 10)),
-    ice: quantity((adjustedSquares * 0.3) / (selected.ice?.coverage || 2)),
-    ridge: quantity((Math.sqrt(Math.max(0, surfaceArea)) * 1.8) / (selected.ridge?.coverage || 30)),
-  };
-  const materialCost = quantities.shingle * selected.shingle.price + quantities.underlayment * selected.underlayment.price + quantities.ice * selected.ice.price + quantities.ridge * selected.ridge.price;
-  const laborCost = squares * job.laborRate;
-  const directCost = materialCost + laborCost + job.tearOff + job.disposal + job.permit;
-  const tax = (materialCost + job.permit) * (job.tax / 100);
-  const subtotal = directCost + tax;
-  const verifiedPlanes = job.planes.filter((plane) => plane.verified && (Number(plane.length) || 0) > 0 && (Number(plane.width) || 0) > 0);
-  const ready = verifiedPlanes.length > 0 && planes.length === job.planes.length;
-  return { surfaceArea, squares, adjustedSquares, selected, quantities, materialCost, laborCost, tax, directCost, subtotal, total: ready ? subtotal * (1 + job.markup / 100) : 0, ready };
 }
 
 function NavButton({ active, onClick, children }) { return <button className={active ? 'nav-link active' : 'nav-link'} onClick={onClick}>{children}</button>; }
